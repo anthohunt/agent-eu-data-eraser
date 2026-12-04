@@ -17,7 +17,7 @@ A permanent agent, France first for now. It runs on your own machine and asks da
 - **Follows up at 1 month, drafts the regulator complaint at 2.** The follow-up comes one month after the request (legal deadline, Art. 12(3)); one month later it prepares the complaint to the CNIL, the text and the numbered evidence, which you file. Three months after the request, it renews it.
 - **Reports every Monday**: progress towards the goal, what needs you, the status of each broker, and new brokers to approve.
 
-A **research agent** (Claude Code) looks for new brokers every Monday, with the address each one publishes. It only proposes: replying "OUI" (yes) to the Monday report adds them to your list.
+A **research agent** (Claude Code) looks for new brokers every Monday, with the address each one publishes. You choose at install time: either every new broker waits for your "OUI" (yes) to the Monday report, or those whose address is verified (read on an https page of the broker's own domain, nothing doubtful noted) join your list on their own and only doubtful ones wait for you (`installer.py validation auto`).
 
 Two options:
 
@@ -38,14 +38,15 @@ flowchart TD
     E --> F["3 months: request renewed"]
     G["Monday: research agent proposes new brokers"] --> H["Monday report"]
     C --> H
-    H -->|"you reply OUI"| I["New brokers added to your list"]
+    G -->|"address verified, automatic approval chosen"| I["New brokers added to your list"]
+    H -->|"doubtful ones: you reply OUI"| I
 ```
 
 ![Lifecycle of a request: day 0 the request, every morning the inbox check, one month the follow-up, two months the complaint prepared, three months a renewed request](docs/images/cycle.en.svg)
 
 | Does on its own | Leaves to you |
 |---|---|
-| Send the requests and follow-ups, read and sort the replies, follow a genuine confirmation link, answer once a broker that points to its form, prepare the complaint text and documents. | Approve the letter template and the broker list, say "OUI" to newly suggested brokers, file the complaint the agent has prepared. |
+| Send the requests and follow-ups, read and sort the replies, follow a genuine confirmation link, answer once a broker that points to its form, prepare the complaint text and documents. | Approve the letter template and the broker list, say "OUI" to newly suggested brokers (or only to doubtful ones, if you chose automatic approval), file the complaint the agent has prepared. |
 
 No power of attorney to sign: requests leave from your own mailbox, so you exercise your right yourself.
 
@@ -113,7 +114,7 @@ Un agent permanent, la France d'abord pour l'instant. Il tourne sur ta machine e
 - **Relance à 1 mois, prépare la plainte CNIL à 2.** La relance part un mois après la demande (délai légal, article 12.3) ; un mois plus tard, il prépare la plainte à la CNIL, le texte et les pièces numérotées, que tu déposes. Trois mois après la demande, il la renouvelle.
 - **Fait le point chaque lundi** : où en est l'objectif, ce qui t'attend, l'état de chaque courtier, et les nouveaux courtiers à valider.
 
-Un **agent de recherche** (Claude Code) cherche chaque lundi de nouveaux courtiers et l'adresse que chacun publie. Il ne fait que proposer : une réponse « OUI » au point les ajoute à ta liste.
+Un **agent de recherche** (Claude Code) cherche chaque lundi de nouveaux courtiers et l'adresse que chacun publie. Tu choisis à l'installation : soit chaque nouveau courtier attend ton « OUI » au point, soit ceux dont l'adresse est vérifiée (lue sur une page https du domaine du courtier, rien de douteux noté) entrent seuls dans ta liste et seuls les douteux t'attendent (`installer.py validation auto`).
 
 Deux options :
 
@@ -134,14 +135,15 @@ flowchart TD
     E --> F["3 mois : demande renouvelée"]
     G["Lundi : l'agent de recherche propose de nouveaux courtiers"] --> H["Point du lundi"]
     C --> H
-    H -->|"tu réponds OUI"| I["Nouveaux courtiers ajoutés à ta liste"]
+    G -->|"adresse vérifiée, validation automatique choisie"| I["Nouveaux courtiers ajoutés à ta liste"]
+    H -->|"les douteux : tu réponds OUI"| I
 ```
 
 ![Le cycle d'une demande : jour 0 la demande, chaque matin le relevé, à un mois la relance, à deux mois la plainte préparée, à trois mois une nouvelle demande](docs/images/cycle.svg)
 
 | Fait seul | Te laisse |
 |---|---|
-| Envoyer les demandes et les relances, lire et classer les réponses, suivre un lien de confirmation authentique, répondre une fois à un courtier qui renvoie vers son formulaire, préparer le texte et les pièces de la plainte. | Valider le modèle de lettre et la liste des courtiers, dire « OUI » aux nouveaux courtiers proposés, déposer la plainte que l'agent a préparée. |
+| Envoyer les demandes et les relances, lire et classer les réponses, suivre un lien de confirmation authentique, répondre une fois à un courtier qui renvoie vers son formulaire, préparer le texte et les pièces de la plainte. | Valider le modèle de lettre et la liste des courtiers, dire « OUI » aux nouveaux courtiers proposés (ou aux seuls douteux, si tu as choisi la validation automatique), déposer la plainte que l'agent a préparée. |
 
 Aucun mandat à signer : les demandes partent de ta boîte, tu exerces toi-même ton droit.
 

@@ -55,3 +55,6 @@ for x in d.get("corrections", []):
 json.dump(garde, open(sys.argv[2], "w", encoding="utf-8"), ensure_ascii=False, indent=1)
 print(f"propositions : {len(garde['a_valider'])}, corrections : {len(garde['corrections'])}")
 PY
+# Si l'utilisateur a choisi la validation automatique (donnees/reglages.json), les propositions dont l'adresse est
+# vérifiée entrent seules dans sa liste ; les autres attendent son « OUI » au point.
+"$ICI/lancer.sh" admettre

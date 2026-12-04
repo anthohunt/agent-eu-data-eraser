@@ -9,6 +9,10 @@
   installer.py calendrier            pose le calendrier (cron, Linux ou macOS) : envois, relevés, relances, point, recherche
   installer.py spams oui|non [DOSSIER]
                                      active le tri quotidien des spams qui passent le filtre (modèle d'IA, voir tri.py)
+  installer.py validation auto|manuelle
+                                     nouveaux courtiers trouvés par l'agent de recherche : auto = ceux dont l'adresse
+                                     est vérifiée entrent seuls dans la liste, seuls les douteux attendent le « OUI » ;
+                                     manuelle = tous attendent le « OUI » (le choix par défaut tant qu'il n'est pas fait)
   installer.py essai                 fait un tour complet à blanc : 2 demandes et le point, écrits en aperçu
   installer.py etat                  ce qui est installé et ce qui manque
 
@@ -115,6 +119,17 @@ def spams(choix, dossier="Agent-spams"):
     print("tri des spams " + ("activé : chaque matin à 7 h 30, essai sans rien déplacer : ./lancer.sh tri trier --essai" if actif else "désactivé"))
 
 
+def validation(choix):
+    if choix not in ("auto", "manuelle"):
+        sys.exit("auto ou manuelle")
+    p = DONNEES / "reglages.json"
+    r = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
+    r["validation_auto"] = choix == "auto"
+    print(ecrire("reglages.json", json.dumps(r, ensure_ascii=False)))
+    print("nouveaux courtiers : " + ("ceux dont l'adresse est vérifiée entrent seuls, les douteux t'attendent au point"
+                                     if r["validation_auto"] else "chacun attend ton « OUI » au point"))
+
+
 def essai():
     py = ICI / ".venv" / "bin" / "python"
     py = str(py) if py.exists() else sys.executable
@@ -128,6 +143,7 @@ def etat():
                     ("boîte d'envoi", (DONNEES / "acces.json").exists()),
                     ("pièce d'identité (facultative)", any(DONNEES.glob("piece-identite.*"))),
                     ("tri des spams (facultatif)", (DONNEES / "spams.json").exists() and json.loads((DONNEES / "spams.json").read_text()).get("actif")),
+                    ("validation automatique des nouveaux courtiers (facultatif)", (DONNEES / "reglages.json").exists() and json.loads((DONNEES / "reglages.json").read_text()).get("validation_auto")),
                     ("calendrier", MARQUE in subprocess.run(["crontab", "-l"], capture_output=True, text=True).stdout)):
         print(f"{'OK ' if ok else '-- '} {nom}")
 
@@ -136,4 +152,5 @@ if __name__ == "__main__":
     a = sys.argv[1:]
     if not a: sys.exit(__doc__)
     {"identite": lambda: identite(), "boite": lambda: boite(a[1], a[2]), "piece": lambda: piece(a[1]),
-     "calendrier": calendrier, "spams": lambda: spams(*a[1:3]), "essai": essai, "etat": etat}[a[0]]()
+     "calendrier": calendrier, "spams": lambda: spams(*a[1:3]),
+     "validation": lambda: validation(a[1] if len(a) > 1 else ""), "essai": essai, "etat": etat}[a[0]]()

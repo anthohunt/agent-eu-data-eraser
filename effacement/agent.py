@@ -12,6 +12,9 @@ Commandes :
   point             envoie le point hebdomadaire à l'utilisateur
   etat              affiche l'état de chaque courtier
   noter ID [--date] enregistre une demande faite hors de l'agent (elle est ensuite suivie et relancée)
+  valider           fait entrer les courtiers proposés au dernier point (même effet qu'un « OUI »)
+  admettre          si la validation automatique est choisie : fait entrer les courtiers proposés dont
+                    l'adresse est vérifiée ; les autres restent à valider
 Option --essai : rien n'est envoyé ; les mails sont écrits dans donnees/apercus/.
 
 Données personnelles (hors dépôt), dans le dossier donné par EFFACEMENT_DONNEES
@@ -19,6 +22,7 @@ Données personnelles (hors dépôt), dans le dossier donné par EFFACEMENT_DONN
   identite.json     nom, mails, téléphones, adresses, expéditeur, destinataire du point ;
                     facultatif : point_commande (le point du lundi part dans un rapport tenu ailleurs) et
                     point_texte_validation (phrase de validation, {code} = E + jour et mois)
+  reglages.json     facultatif : {"validation_auto": true} pour l'ajout d'office des courtiers vérifiés
   acces.json        accès à la boîte d'envoi : {"smtp": ..., "imap": ..., "utilisateur": ..., "mot_de_passe": ...}
   journal.json      état de chaque courtier (écrit par le programme)
   journal.log       trace de chaque action
@@ -510,27 +514,118 @@ def chercher_validation(M, ident, essai):
         return
 
 
+CHAMPS = ("id", "nom", "canal", "adresse", "domaines", "pays", "source", "vu_le")
+
+
+def ajouter(ajout, ids_retires, corrections_retirees=()):
+    """Écrit les courtiers dans la liste de l'utilisateur et les retire des propositions."""
+    anciens = charger("courtiers-ajoutes.json", [])
+    ids = {x["id"] for x in ajout}
+    (DONNEES / "courtiers-ajoutes.json").write_text(json.dumps([x for x in anciens if x["id"] not in ids] + ajout,
+                                                              ensure_ascii=False, indent=1), encoding="utf-8")
+    d2 = json.loads(PROPOSES.read_text(encoding="utf-8"))
+    d2["a_valider"] = [x for x in d2.get("a_valider", []) if x["id"] not in ids_retires]
+    d2["corrections"] = [x for x in d2.get("corrections", []) if x["id"] not in corrections_retirees]
+    PROPOSES.write_text(json.dumps(d2, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
 def appliquer_validation(v, essai):
     """Fait entrer dans la liste les courtiers et corrections proposés au dernier point (validation.json)."""
     a_valider, corrections = propositions()
     connus = {c["id"] for c in courtiers()}
-    ajout = [{k: x[k] for k in ("id", "nom", "canal", "adresse", "domaines", "pays", "source", "vu_le") if k in x}
+    ajout = [{k: x[k] for k in CHAMPS if k in x}
              for x in a_valider if x["id"] in v["ids"] and x["id"] not in connus]
     corr = {x["id"]: x for x in corrections if x["id"] in v.get("corrections", [])}
     ajout += [{"id": i, "adresse": x["nouvelle"], "source": x["source"], "vu_le": x["vu_le"]} for i, x in corr.items()]
     if essai:
         log(f"ESSAI : {len(ajout) - len(corr)} courtier(s) et {len(corr)} correction(s) seraient validés")
         return
-    anciens = charger("courtiers-ajoutes.json", [])
-    ids = {x["id"] for x in ajout}
-    (DONNEES / "courtiers-ajoutes.json").write_text(json.dumps([x for x in anciens if x["id"] not in ids] + ajout,
-                                                              ensure_ascii=False, indent=1), encoding="utf-8")
-    d2 = json.loads(PROPOSES.read_text(encoding="utf-8"))
-    d2["a_valider"] = [x for x in d2.get("a_valider", []) if x["id"] not in v["ids"]]
-    d2["corrections"] = [x for x in d2.get("corrections", []) if x["id"] not in corr]
-    PROPOSES.write_text(json.dumps(d2, ensure_ascii=False, indent=1), encoding="utf-8")
+    ajouter(ajout, v["ids"], corr)
     (DONNEES / "validation.json").write_text("{}")
     log(f"validation reçue : {len(ajout) - len(corr)} courtier(s) ajouté(s), {len(corr)} adresse(s) corrigée(s)")
+
+
+# ---------- ajout d'office des courtiers vérifiés (réglage de l'utilisateur) ----------
+# donnees/reglages.json, posé à l'installation (installer.py validation auto|manuelle) :
+#   "validation_auto": true  → un courtier proposé dont l'adresse est vérifiée entre seul dans la liste ;
+#                              seuls les cas douteux attendent le « OUI » au point ;
+#   absent ou false          → tout courtier proposé attend le « OUI ».
+# Le modèle de demande ne change pas ; ce qu'un courtier réclame en plus remonte toujours à l'utilisateur.
+ADRESSE = re.compile(r"[^@\s,;]+@[a-z0-9.-]+\.[a-z]{2,}")
+# Ce que l'agent de recherche écrit quand il doute (dans « pourquoi » ou « detient »).
+DOUTE = re.compile(r"[àa] confirmer|confirmer\b|(non|pas) confirm|v[ée]rifier\b|non v[ée]rifi|[àa] valider|cas limite|prudence"
+                   r"|incertain|douteu|non lue?\b|pas (pu|été) lu|masqu[ée]|adresse g[ée]n[ée]rale|pas d[ée]di[ée]e", re.I)
+
+
+def validation_auto():
+    return bool(charger("reglages.json", {}).get("validation_auto"))
+
+
+def _sur_domaine(hote, domaines):
+    hote = hote.lower().rstrip(".")
+    return any(hote == d.lower() or hote.endswith("." + d.lower()) for d in domaines)
+
+
+def doute(x):
+    """None si l'adresse du courtier proposé est vérifiée ; sinon la raison, en une phrase."""
+    from urllib.parse import urlsplit
+    a, dom = str(x.get("adresse", "")).strip().lower(), x.get("domaines") or []
+    src = str(x.get("source", ""))
+    if x.get("canal") != "mail":
+        return "pas de canal mail"
+    if not ADRESSE.fullmatch(a):
+        return "adresse invalide"
+    if not _sur_domaine(a.rsplit("@", 1)[-1], dom):
+        return "adresse hors du domaine du courtier"
+    if not src.startswith("https://"):
+        return "source non https"
+    if not _sur_domaine(urlsplit(src).hostname or "", dom):
+        return "page source hors du domaine du courtier"
+    if str(x.get("doute", "")).strip():
+        return str(x["doute"]).strip()
+    for champ in ("pourquoi", "detient"):
+        m = DOUTE.search(str(x.get(champ, "")))
+        if m:   # la phrase de l'agent de recherche qui contient le doute
+            t = str(x[champ])
+            debut = max(t.rfind(c, 0, m.start()) + len(c) for c in (". ", "; "))
+            debut = max(debut, 0)
+            fins = [i for i in (t.find(c, m.end()) for c in (". ", ";")) if i >= 0]
+            return t[debut:min(fins) if fins else len(t)].strip()
+    return None
+
+
+def admettre(essai):
+    """Fait entrer d'office les courtiers proposés dont l'adresse est vérifiée (si l'utilisateur l'a choisi).
+    Rend la liste de ceux qui entrent."""
+    if not validation_auto():
+        return []
+    a_valider, _ = propositions()
+    connus = {c["id"] for c in courtiers()}
+    entrent = [x for x in a_valider if x["id"] not in connus and doute(x) is None]
+    if not entrent:
+        return []
+    if essai:
+        log(f"ESSAI : {len(entrent)} courtier(s) vérifié(s) entreraient d'office : {', '.join(x['id'] for x in entrent)}")
+        return entrent
+    auj = date.today().isoformat()
+    ajouter([{**{k: x[k] for k in CHAMPS if k in x}, "ajout": "auto", "ajoute_le": auj} for x in entrent],
+            {x["id"] for x in entrent})
+    v = charger("validation.json", {})
+    if v.get("ids"):   # ils ne sont plus à valider au prochain « OUI »
+        v["ids"] = [i for i in v["ids"] if i not in {x["id"] for x in entrent}]
+        (DONNEES / "validation.json").write_text(json.dumps(v, ensure_ascii=False))
+    log(f"ajout d'office : {len(entrent)} courtier(s) vérifié(s) entré(s) dans la liste : {', '.join(x['id'] for x in entrent)}")
+    return entrent
+
+
+def cmd_admettre(essai):
+    if not validation_auto():
+        print("validation automatique désactivée (installer.py validation auto pour l'activer)"); return
+    entrent = admettre(essai)
+    for x in propositions()[0]:
+        if x["id"] not in {e["id"] for e in entrent}:
+            print(f"à valider : {x['id']} — {doute(x) or 'déjà dans la liste'}")
+    print(f"{len(entrent)} entré(s){' (essai, rien écrit)' if essai else ''}")
 
 
 def cmd_valider(essai):
@@ -635,10 +730,19 @@ def cmd_point(essai):
     corps += [f"• {nom} : {T.etat(ident, etat)} ({P['dernier']} : {d if d != 'jamais' else P['jamais']})" for etat, nom, d in sorted(lignes)]
     texte_point = "\n".join(corps) + "\n"
     objet = P["objet"].format(date=f"{date.today():%d/%m}", ok=reussis, total=total)
+    entres = admettre(essai)
     a_valider, corrections = propositions()
+    a_valider = [x for x in a_valider if x["id"] not in {e["id"] for e in entres}]
+    depuis = (date.today() - timedelta(days=7)).isoformat()
+    recents = [c for c in charger("courtiers-ajoutes.json", []) if c.get("ajout") == "auto" and c.get("ajoute_le", "") >= depuis]
+    recents += [e for e in entres if e["id"] not in {c["id"] for c in recents}]
+    if recents:
+        texte_point += "\n" + P["ajoutes"].format(n=len(recents)) + "\n"
+        texte_point += "".join(f"• {x['nom']} — {x['adresse']} ({P['source']} : {x['source']})\n" for x in recents)
     if a_valider or corrections:
         texte_point += "\n" + P["nouveaux"].format(n=len(a_valider)) + "\n"
-        texte_point += "".join(f"• {x['nom']} — {x['adresse']} ({P['source']} : {x['source']})\n" for x in a_valider)
+        texte_point += "".join(f"• {x['nom']} — {x['adresse']} ({P['source']} : {x['source']})"
+                               + (f" — {P['doute']} : {doute(x)}" if validation_auto() and doute(x) else "") + "\n" for x in a_valider)
         if corrections:
             texte_point += P["corrections"] + "\n" + "".join(f"• {x['id']} : {x['ancienne']} → {x['nouvelle']} ({P['source']} : {x['source']})\n" for x in corrections)
         texte_point += (ident.get("point_texte_validation") or P["valider"]).format(code=f"E{date.today():%d%m}") + "\n"
@@ -691,7 +795,7 @@ def cmd_etat():
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("commande", choices=["envoyer", "relever", "relancer", "point", "etat", "noter", "valider"])
+    p.add_argument("commande", choices=["envoyer", "relever", "relancer", "point", "etat", "noter", "valider", "admettre"])
     p.add_argument("courtier", nargs="?", help="pour noter : identifiant du courtier (voir courtiers.json)")
     p.add_argument("--date", default=date.today().isoformat(), help="pour noter : date de la demande (AAAA-MM-JJ)")
     p.add_argument("--n", type=int, default=2)
@@ -700,7 +804,8 @@ def main():
     sys.path.insert(0, str(ICI))
     {"envoyer": lambda: cmd_envoyer(a.n, a.essai), "relever": lambda: cmd_relever(a.essai),
      "relancer": lambda: cmd_relancer(a.essai), "point": lambda: cmd_point(a.essai), "etat": cmd_etat,
-     "noter": lambda: cmd_noter(a.courtier, a.date, a.essai), "valider": lambda: cmd_valider(a.essai)}[a.commande]()
+     "noter": lambda: cmd_noter(a.courtier, a.date, a.essai), "valider": lambda: cmd_valider(a.essai),
+     "admettre": lambda: cmd_admettre(a.essai)}[a.commande]()
 
 
 if __name__ == "__main__":
