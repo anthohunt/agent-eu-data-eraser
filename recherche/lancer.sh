@@ -7,6 +7,7 @@
 PATH="/usr/local/bin:$HOME/.local/bin:$PATH"; export PATH
 ICI=$(cd "$(dirname "$0")/.." && pwd)
 [ -f "$ICI/donnees/lancer-recherche.local" ] && . "$ICI/donnees/lancer-recherche.local"
+[ -n "${MOTEUR_CMD:-}" ] && { CLAUDE_CMD="$MOTEUR_CMD"; RECHERCHE_CMD=""; }   # agents locaux (07/12) : Qwen 4 du laptop
 [ "$1" = "--essai" ] && { echo "bac à sable prêt ; outil : ${RECHERCHE_CMD:-claude ($(command -v claude || echo absent))}"; exit 0; }
 T=$(mktemp -d) || exit 1
 trap 'rm -rf "$T"' EXIT

@@ -10,5 +10,6 @@ if [ "$1" = "tri" ]; then
   shift; SCRIPT=tri.py
   PATH="/usr/local/bin:$HOME/.local/bin:$PATH"; export PATH
   [ -f "$ICI/donnees/lancer-recherche.local" ] && . "$ICI/donnees/lancer-recherche.local"
+  [ -n "${MOTEUR_CMD:-}" ] && { CLAUDE_CMD="$MOTEUR_CMD"; export CLAUDE_CMD; }   # agents locaux (07/12) : Qwen 4 du laptop
 fi
 cd "$ICI/effacement" && "$PY" -I "$SCRIPT" "$@" >> "$ICI/donnees/cron.log" 2>&1
