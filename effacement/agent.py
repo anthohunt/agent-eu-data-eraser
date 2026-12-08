@@ -484,7 +484,9 @@ def propositions():
     if not PROPOSES.exists():
         return [], []
     d = json.loads(PROPOSES.read_text(encoding="utf-8"))
-    return d.get("a_valider", []), d.get("corrections", [])
+    # « a_ecarter » : courtier vérifié hors sujet ; il reste dans le fichier (l'agent de recherche ne le repropose pas)
+    # mais n'est plus jamais proposé ni admis d'office
+    return [x for x in d.get("a_valider", []) if not x.get("a_ecarter")], d.get("corrections", [])
 
 
 def chercher_validation(M, ident, essai):
@@ -583,12 +585,13 @@ def doute(x):
         return "page source hors du domaine du courtier"
     if str(x.get("doute", "")).strip():
         return str(x["doute"]).strip()
+    if str(x.get("doute_leve", "")).strip():   # réserve levée à la source (date et preuve) : le « pourquoi » n'est plus relu
+        return None
     for champ in ("pourquoi", "detient"):
         m = DOUTE.search(str(x.get(champ, "")))
         if m:   # la phrase de l'agent de recherche qui contient le doute
             t = str(x[champ])
-            debut = max(t.rfind(c, 0, m.start()) + len(c) for c in (". ", "; "))
-            debut = max(debut, 0)
+            debut = max([t.rfind(c, 0, m.start()) + len(c) for c in (". ", "; ") if t.rfind(c, 0, m.start()) >= 0] or [0])
             fins = [i for i in (t.find(c, m.end()) for c in (". ", ";")) if i >= 0]
             return t[debut:min(fins) if fins else len(t)].strip()
     return None
