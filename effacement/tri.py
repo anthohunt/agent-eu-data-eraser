@@ -29,7 +29,9 @@ REGLAGES = A.DONNEES / "spams.json"     # {"actif": true, "dossier": "Agent-spam
 ETAT = A.DONNEES / "tri.json"           # mails déjà jugés, spams rangés
 PAR_LOT = 15
 COMMANDE = [os.environ.get("CLAUDE_CMD") or "claude", "-p", "--model", "claude-haiku-5-5", "--tools", "", "--strict-mcp-config",
-            "--setting-sources", "", "--no-session-persistence"]
+            "--setting-sources", "", "--no-session-persistence", "--disable-slash-commands",
+            "--system-prompt", "You answer only with what the instructions ask for, nothing around it."]
+# départ nu (Rêveur, 09/12/2026) : sans liste des skills ni prompt système complet de Claude Code (6 800 jetons → 1 500 mesurés, consigne comprise)
 
 CONSIGNE = """You sort one person's inbox. For each email below, decide if it is SPAM: a scam, phishing, a fake invoice
 or delivery notice, malware, adult or gambling junk, or unsolicited bulk advertising from a sender the person has no
