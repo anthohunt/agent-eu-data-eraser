@@ -155,6 +155,31 @@ def refus_info(ident, depuis, piece=False):
             f"{ident['nom']}\n")
 
 
+def identifiants(ident, depuis, donnes):
+    """Reply to a broker that asks for one more identifier to find the record (Article 12(6)): the requested
+    identifiers known in identite.json, nothing else. donnes: {"mail"|"telephone"|"linkedin": [values]}."""
+    en = langue(ident) == "en"
+    noms = ({"mail": "Email address", "telephone": "Phone number", "linkedin": "Public LinkedIn profile"} if en else
+            {"mail": "Adresse électronique", "telephone": "Numéro de téléphone", "linkedin": "Profil LinkedIn public"})
+    lignes = "\n".join(f"- {noms[k]} : {v}" if not en else f"- {noms[k]}: {v}"
+                        for k in ("mail", "telephone", "linkedin") for v in donnes.get(k, []))
+    if en:
+        return ("Dear Sir or Madam,\n\n"
+                f"Following your message, here are the identifiers you ask for, to locate the record concerned by my erasure "
+                f"request of {depuis}:\n\n{lignes}\n\n"
+                "Please use them only to find and erase my data, and confirm the erasure in writing within the period "
+                "set by Article 12(3).\n\n"
+                "Yours faithfully,\n\n"
+                f"{ident['nom']}\n")
+    return ("Madame, Monsieur,\n\n"
+            "Suite à votre message, voici les identifiants demandés, pour retrouver le dossier visé par ma demande "
+            f"d'effacement du {depuis} :\n\n{lignes}\n\n"
+            "Je vous demande de ne les utiliser que pour retrouver et effacer mes données, et de me confirmer "
+            "l'effacement par écrit dans le délai prévu à l'article 12.3.\n\n"
+            "Je vous prie d'agréer, Madame, Monsieur, l'expression de mes salutations distinguées.\n\n"
+            f"{ident['nom']}\n")
+
+
 def piece(ident):
     if langue(ident) == "en":
         return ("Dear Sir or Madam,\n\n"

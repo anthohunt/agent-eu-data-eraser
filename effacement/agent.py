@@ -21,7 +21,10 @@ Données personnelles (hors dépôt), dans le dossier donné par EFFACEMENT_DONN
 (par défaut ../donnees) :
   identite.json     nom, mails, téléphones, adresses, expéditeur, destinataire du point ;
                     facultatif : point_commande (le point du lundi part dans un rapport tenu ailleurs) et
-                    point_texte_validation (phrase de validation, {code} = E + jour et mois)
+                    point_texte_validation (phrase de validation, {code} = E + jour et mois) ;
+                    linkedin (lien du profil public), mails_pro, telephones_pro : identifiants que l'agent peut
+                    donner à un courtier qui en demande un de plus pour retrouver le dossier (article 12.6) ;
+                    refuser_info (true) : refus et mise en demeure au lieu de les donner
   reglages.json     facultatif : {"validation_auto": true} pour l'ajout d'office des courtiers vérifiés
   acces.json        accès à la boîte d'envoi : {"smtp": ..., "imap": ..., "utilisateur": ..., "mot_de_passe": ...}
   journal.json      état de chaque courtier (écrit par le programme)
@@ -65,9 +68,10 @@ REGLES = [
     # par un lien à cliquer n'en est pas une : c'est une vérification.
     (PIECE, r"pi[eè]ce d.identit|justificatif d.identit|carte d.identit|passeport|passport|proof of identity|identity document|photo id|government.issued id|copy of (your |an )?(id|identification|passport)|copie de (votre |votre )?(pi[eè]ce|carte|passeport)"),
     # Le courtier renvoie vers son formulaire : le mail reste valable (CEPD, lignes directrices 01/2022, points 52-53).
-    # Le courtier demande d'autres informations sur la personne (lien LinkedIn, téléphone, employeur...) : refus et
-    # mise en demeure (décision de l'utilisateur, 12/11/2026). Pas les formules de politesse (« additional information »).
-    (INFO, r"linkedin (link|profile|url|account|page)|(lien|profil|url) linkedin|(provide|send|share|give) (us )?(with )?your (linkedin|phone|telephone|mobile|date of birth|postal address|home address|company|employer|job title)|(fournir|communiquer|transmettre|indiquer|pr[ée]ciser) (votre|vos) (lien|profil|num[ée]ro|t[ée]l[ée]phone|date de naissance|adresse postale|entreprise|employeur|poste|fonction)"),
+    # Le courtier demande d'autres informations sur la personne (lien LinkedIn, téléphone, employeur...) : l'agent donne
+    # seul ceux de identite.json qui sont demandés (repondre_identifiants), sinon refus et mise en demeure.
+    # Pas les formules de politesse (« additional information »).
+    (INFO, r"identifiant suppl[ée]mentaire|additional identifier|linkedin (link|profile|url|account|page)|(lien|profil|url) linkedin|(provide|send|share|give) (us )?(with )?your (linkedin|phone|telephone|mobile|date of birth|postal address|home address|company|employer|job title)|(fournir|communiquer|transmettre|indiquer|pr[ée]ciser) (votre|vos) (lien|profil|num[ée]ro|t[ée]l[ée]phone|date de naissance|adresse postale|entreprise|employeur|poste|fonction)"),
     (REDIRECTION, r"privacy cent(er|re)|privacy portal|dsar portal|web ?form|our (online )?form|notre formulaire|formulaire (en ligne|d[ée]di[ée])|submit (your|a) request (via|through|on|using)|please (use|visit|fill)|veuillez (utiliser|remplir|passer par)|(submitted|sent|made) (through|via|using) (the|our) (following )?form|(soumise|envoy[ée]e|faite) (via|par|depuis) (le|notre) formulaire"),
     (VERIFICATION, r"verify your|(v[ée]rifier|confirmer|prouver) votre identit|(verify|confirm|prove) your identity|identity verification|v[ée]rifi(er|ez|cation)|confirm your (email|request)|confirmez votre|cliquez sur le lien|click (the|this) link"),
     (AUCUNE_DONNEE, r"aucune donn[ée]e|aucune information|n.avons pas d.informations?|pas d.informations? (associ|vous concern)|no (personal )?(data|information|record)s? (was |were )?(found|held)|not (found|hold|have any)|ne (d[ée]tenons|disposons) (pas|d.aucune)"),
@@ -133,15 +137,20 @@ def corps_demande(ident, relance_du=None):
 
 # ---------- envoi ----------
 
-def envoyer_mail(dest, objet, corps, essai, ident, copie=None, pieces=()):
+def envoyer_mail(dest, objet, corps, essai, ident, copie=None, pieces=(), en_reponse_a=None):
     """copie : nom du fichier où garder le mail envoyé (donnees/envois/), preuve pour une réclamation.
-    pieces : fichiers joints (le point du lundi joint les dossiers de réclamation prêts)."""
+    pieces : fichiers joints (le point du lundi joint les dossiers de réclamation prêts).
+    en_reponse_a : mail reçu auquel on répond (la réponse reste dans son fil : In-Reply-To, References)."""
     msg = EmailMessage()
     msg["From"] = f"{ident['nom']} <{ident['expediteur']}>"
     msg["To"] = dest
     msg["Subject"] = " ".join(objet.split())   # un objet replié sur deux lignes (Re: d'un courtier) ferait échouer l'envoi
     msg["Date"] = formatdate(localtime=True)
     msg["Message-ID"] = make_msgid(domain=ident["expediteur"].split("@")[1])
+    if en_reponse_a is not None and en_reponse_a.get("Message-ID"):
+        parent = " ".join(str(en_reponse_a["Message-ID"]).split())
+        msg["In-Reply-To"] = parent
+        msg["References"] = " ".join((" ".join(str(en_reponse_a.get("References") or "").split()) + " " + parent).split())
     msg.set_content(corps)
     for f in pieces:
         f = Path(f)
@@ -296,8 +305,13 @@ def cmd_relever(essai):
                         log(f"{c['nom']} : {note}")
                         e["etat"] = ENVOYE
                     if etat == INFO:
-                        ok, note = refuser_info(c, e, msg, charger("identite.json"), essai)
-                        log(f"{c['nom']} : {note}")
+                        ident = charger("identite.json")
+                        ok, note = (False, "choix refuser_info") if ident.get("refuser_info") else \
+                            repondre_identifiants(c, e, msg, ident, essai)
+                        log(f"{c['nom']} : identifiants {'envoyés' if ok else 'non envoyés'} ({note})")
+                        if not ok:
+                            ok, note = refuser_info(c, e, msg, ident, essai)
+                            log(f"{c['nom']} : {note}")
                         if ok:
                             e["etat"] = ENVOYE
                     if etat == VERIFICATION:
@@ -360,6 +374,62 @@ def refuser_info(c, e, msg, ident, essai, piece=False):
                        essai, ident, copie=f"{date.today().isoformat()}-{c['id']}-refus-info.eml")
     e["envois"].append({"date": date.today().isoformat(), "type": "refus-info", "canal": "mail", "message_id": mid, "essai": essai})
     return True, f"refus d'informations et mise en demeure envoyés à {c['adresse']}"
+
+
+# ---------- identifiant supplémentaire (décision de l'utilisateur : réponse automatique, avec garde-fous) ----------
+
+# Ce que le courtier demande, lu dans son seul message (sans la demande citée en dessous, qui liste déjà tout).
+DEMANDES_IDENTIFIANT = {
+    "linkedin": r"linkedin",
+    "telephone": r"t[ée]l[ée]phone|phone number|mobile number|num[ée]ro de (portable|mobile)",
+    "mail": r"adresse (e-?mail|[ée]lectronique|de courriel)|courriel professionnel|e-?mail address|"
+            r"(work|business|professional|corporate|company) e-?mail",
+}
+CITATION = re.compile(r"_{8,}|-{3,} ?(original message|message d'origine)|\bfrom: .{0,200}?\bsent: |\bde ?: .{0,200}?\benvoy[ée] ?: |"
+                      r"\bon .{0,120} wrote:|\ble .{0,120} a [ée]crit ?:", re.I)
+
+
+def message_propre(t):
+    """Le texte du courtier sans le message cité en dessous."""
+    m = CITATION.search(t)
+    return t[:m.start()] if m else t
+
+
+def identifiants_demandes(t):
+    t = message_propre(t).lower()
+    return [k for k, motif in DEMANDES_IDENTIFIANT.items() if re.search(motif, t)]
+
+
+def identifiants_connus(ident):
+    """Seulement ce que l'utilisateur a mis dans identite.json : rien n'est deviné ni cherché ailleurs."""
+    return {"linkedin": [ident["linkedin"]] if ident.get("linkedin") else [],
+            "telephone": ident.get("telephones_pro") or ident.get("telephones") or [],
+            "mail": ident.get("mails_pro") or ident.get("mails") or []}
+
+
+def repondre_identifiants(c, e, msg, ident, essai):
+    """Répond à un courtier qui demande un identifiant de plus pour retrouver le dossier (article 12.6) : seulement si
+    le mail est authentifié pour un domaine du courtier, seulement à l'adresse validée de la liste, une fois par
+    courtier, dans le fil, avec les seuls identifiants demandés qui sont dans identite.json."""
+    if c.get("canal") != "mail" or not c.get("adresse"):
+        return False, "pas d'adresse validée pour ce courtier"
+    if not authentifie(msg, c):
+        return False, "mail non authentifié pour le domaine du courtier : possible faux"
+    if any(x.get("type") == "identifiants" for x in e["envois"]):
+        return False, "identifiants déjà envoyés une fois à ce courtier"
+    demandes = identifiants_demandes(texte(msg))
+    connus = identifiants_connus(ident)
+    donnes = {k: connus[k] for k in demandes if connus[k]}
+    if not donnes:
+        return False, f"aucun identifiant demandé ({', '.join(demandes) or 'aucun reconnu'}) n'est dans identite.json"
+    premiere = next((x["date"] for x in e["envois"] if x.get("type") == "demande"), date.today().isoformat())
+    objet = decoder(msg.get("Subject")) or OBJ(ident)
+    objet = objet if objet.lower().startswith("re:") else "Re: " + objet
+    mid = envoyer_mail(c["adresse"], objet, T.identifiants(ident, date.fromisoformat(premiere).strftime("%d/%m/%Y"), donnes),
+                       essai, ident, copie=f"{date.today().isoformat()}-{c['id']}-identifiants.eml", en_reponse_a=msg)
+    e["envois"].append({"date": date.today().isoformat(), "type": "identifiants", "canal": "mail", "message_id": mid,
+                        "donnes": sorted(donnes), "essai": essai})
+    return True, f"{', '.join(sorted(donnes))} envoyés à {c['adresse']}"
 
 
 # ---------- pièce d'identité (décision de l'utilisateur : envoi automatique, avec garde-fous) ----------
