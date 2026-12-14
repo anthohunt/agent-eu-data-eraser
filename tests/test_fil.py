@@ -51,7 +51,8 @@ class FausseBoite:
         return "OK", [(b"1", self.d[self.boite][int(i) - 1])]
 
 
-class Fil(unittest.TestCase):
+class Socle(unittest.TestCase):
+    """Données de test, boîte et modèle simulés."""
     def setUp(self):
         self.dossier = tempfile.TemporaryDirectory()
         d = Path(self.dossier.name)
@@ -97,6 +98,8 @@ class Fil(unittest.TestCase):
             apercus, trace, boite = self.passer(commande, dossiers, modele)
         return apercus, trace, vu
 
+
+class Fil(Socle):
     # --- la relance est bloquée ---
 
     def test_relance_bloquee_question_siren_sans_reponse_modele_injoignable(self):
@@ -170,6 +173,61 @@ class Fil(unittest.TestCase):
                         ("https://api.anthropic.com/v1", False)):
             with mock.patch.dict(os.environ, {"MODELE_LOCAL_URL": url}):
                 self.assertEqual(bool(self.A.url_modele_local()), ok, url)
+
+
+class Protection(Socle):
+    """L'état « question du courtier en attente » ne peut pas être effacé par un autre script (seconde passe, 01/12)."""
+
+    def ouvrir(self):
+        dossiers = {"Inbox": [self.recu(QUESTION_SIREN)], "Sent": [self.demande]}
+        self.passer(lambda: self.A.cmd_relancer(essai=False), dossiers)   # aucune relance : la question bloque
+        j = json.loads((self.d / "journal.json").read_text())
+        self.assertEqual(j["courtier-test"]["etat"], self.A.QUESTION)
+        self.assertIn("courtier-test", json.loads((self.d / "questions-en-attente.json").read_text()))
+        return dossiers
+
+    def seconde_passe(self, etat="envoyé"):
+        """Ce qu'a fait la seconde passe le 01/12 : un autre programme réécrit journal.json et change l'état."""
+        import subprocess
+        code = ("import json,sys; p=sys.argv[1]; j=json.load(open(p)); j['courtier-test']['etat']=sys.argv[2]; "
+                "j['courtier-test'].pop('question_en_attente',None); json.dump(j,open(p,'w'))")
+        subprocess.run([sys.executable, "-I", "-c", code, str(self.d / "journal.json"), etat], check=True)
+        self.assertEqual(json.loads((self.d / "journal.json").read_text())["courtier-test"]["etat"], etat)
+
+    def test_etat_remis_a_la_lecture_et_aucune_relance(self):
+        dossiers = self.ouvrir()
+        self.seconde_passe("envoyé")
+        self.assertEqual(self.A.journal()["courtier-test"]["etat"], self.A.QUESTION, "remis dès la lecture du journal")
+        with mock.patch.object(self.A, "envoyer_mail", side_effect=AssertionError("aucun mail ne doit partir")):
+            self.passer(lambda: self.A.cmd_relancer(essai=False), dossiers)
+        self.assertEqual(json.loads((self.d / "journal.json").read_text())["courtier-test"]["etat"], self.A.QUESTION)
+        self.assertIn("remis à « question du courtier en attente »", (self.d / "journal.log").read_text())
+
+    def test_etat_remis_a_l_ecriture_par_un_autre_appelant(self):
+        self.ouvrir()
+        j = json.loads((self.d / "journal.json").read_text())
+        j["courtier-test"]["etat"] = "effacement confirmé"   # sans réponse du courtier qui le dise
+        self.A.sauver_journal(j)
+        self.assertEqual(json.loads((self.d / "journal.json").read_text())["courtier-test"]["etat"], self.A.QUESTION)
+
+    def test_reponse_dans_envoyes_ferme_la_question(self):
+        dossiers = self.ouvrir()
+        reponse = mail("Je suis un particulier, cherchez à mon nom.", "alex@exemple.org", "contact@courtier.test",
+                       J40 + timedelta(days=3), "<a-la-main@exemple.org>", "Re: Suite à votre demande")
+        dossiers["Sent"].append(reponse)
+        with mock.patch.object(self.A, "envoyer_mail", side_effect=AssertionError("aucun mail ne doit partir")):
+            self.passer(lambda: self.A.cmd_relancer(essai=False), dossiers)
+        self.assertEqual(json.loads((self.d / "questions-en-attente.json").read_text()), {})
+        self.assertEqual(json.loads((self.d / "journal.json").read_text())["courtier-test"]["etat"], "envoyé")
+
+    def test_confirmation_du_courtier_apres_la_question_ferme(self):
+        self.ouvrir()
+        j = json.loads((self.d / "journal.json").read_text())
+        j["courtier-test"]["reponses"].append({"id": "<ok@courtier.test>", "classe": "effacement confirmé",
+            "date": email.utils.format_datetime(datetime.combine(J40 + timedelta(days=9), datetime.min.time()).astimezone())})
+        self.A.sauver_journal(j)
+        self.assertEqual(json.loads((self.d / "journal.json").read_text())["courtier-test"]["etat"], "effacement confirmé")
+        self.assertEqual(json.loads((self.d / "questions-en-attente.json").read_text()), {})
 
 
 if __name__ == "__main__":

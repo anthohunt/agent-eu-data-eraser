@@ -10,7 +10,8 @@ Commandes :
   relever           lit les réponses reçues et met à jour l'état de chaque courtier
   relancer          relance les demandes restées sans réponse depuis un mois, après relecture de tout le fil
                     (tous les dossiers, Envoyés compris) : une question du courtier sans réponse bloque la relance
-  fils              lecture seule : liste les courtiers dont une question est restée sans réponse
+  fils [--noter]    liste les courtiers dont une question est restée sans réponse (--noter : les met de côté)
+  repondu ID        l'utilisateur a répondu au courtier hors de cette boîte : la question sort du registre
   point             envoie le point hebdomadaire à l'utilisateur
   etat              affiche l'état de chaque courtier
   noter ID [--date] enregistre une demande faite hors de l'agent (elle est ensuite suivie et relancée)
@@ -100,10 +101,85 @@ def charger(nom, defaut=None):
 
 
 def sauver_journal(j):
+    proteger(j)   # une question en attente ne se perd pas, quel que soit l'appelant
     p = DONNEES / "journal.json"
     tmp = p.with_suffix(".tmp")
     tmp.write_text(json.dumps(j, ensure_ascii=False, indent=1), encoding="utf-8")
     tmp.replace(p)
+
+
+# --- registre des questions en attente : personne d'autre que ce programme ne les efface (14/12/2026) ---
+# L'état « question du courtier en attente » est tenu aussi dans donnees/questions-en-attente.json, que seul ce programme
+# écrit. À chaque lecture et à chaque écriture du journal, un courtier du registre retrouve cet état si un autre script
+# (seconde passe, correction à la main, outil de tri…) l'a changé. Une question ne sort du registre que : (1) quand le
+# fil relu par l'agent montre une réponse, (2) quand le courtier a confirmé l'effacement ou l'absence de données dans une
+# réponse reçue APRÈS sa question, (3) par la commande « repondu ID » (l'utilisateur a répondu hors de cette boîte).
+REGISTRE = "questions-en-attente.json"
+
+
+def registre():
+    return charger(REGISTRE, {})
+
+
+def _ecrire_registre(r):
+    p = DONNEES / REGISTRE
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps(r, ensure_ascii=False, indent=1), encoding="utf-8")
+    tmp.replace(p)
+
+
+def ouvrir_question(cid, attente):
+    r = registre()
+    r[cid] = {**{k: v for k, v in attente.items() if k != "extrait"}, "ouverte_le": datetime.now().isoformat(timespec="seconds")}
+    _ecrire_registre(r)
+
+
+def fermer_question(cid, pourquoi):
+    r = registre()
+    if r.pop(cid, None) is not None:
+        _ecrire_registre(r)
+        log(f"{cid} : question du courtier réglée ({pourquoi})")
+
+
+def _date_reponse(rep):
+    try:
+        return email.utils.parsedate_to_datetime(rep.get("date")).astimezone().replace(tzinfo=None).isoformat(timespec="minutes")
+    except Exception:
+        return ""
+
+
+def proteger(j):
+    """Remet « question du courtier en attente » aux courtiers du registre dont un autre script a changé l'état."""
+    r = registre()
+    for cid, q in list(r.items()):
+        e = j.get(cid)
+        if e is None:
+            continue
+        if any(rep.get("classe") in REUSSITES and _date_reponse(rep) > q.get("date", "") for rep in e.get("reponses", [])):
+            e["etat"] = next(rep["classe"] for rep in reversed(e["reponses"]) if rep.get("classe") in REUSSITES)
+            e.pop("question_en_attente", None)
+            fermer_question(cid, "le courtier a confirmé après sa question")
+            continue
+        if e.get("etat") != QUESTION:
+            log(f"{cid} : état « {e.get('etat')} » remis à « {QUESTION} » (changé hors de l'agent alors que la question du "
+                f"{q.get('date', '')[:10]} attend toujours sa réponse)")
+            e["etat"] = QUESTION
+        e["question_en_attente"] = {k: v for k, v in q.items() if k != "ouverte_le"}
+    return j
+
+
+def cmd_repondu(cid, essai):
+    """L'utilisateur a répondu au courtier ailleurs que dans cette boîte : la question sort du registre, le suivi reprend."""
+    j = journal()
+    if cid not in registre():
+        sys.exit(f"{cid} : aucune question en attente")
+    if essai:
+        log(f"ESSAI : {cid} : question non fermée")
+        return
+    fermer_question(cid, "réponse donnée par l'utilisateur hors de la boîte")
+    j[cid]["etat"] = ENVOYE
+    j[cid].pop("question_en_attente", None)
+    sauver_journal(j)
 
 
 def courtiers():
@@ -120,7 +196,7 @@ def journal():
     j = charger("journal.json", {})
     for c in courtiers():
         j.setdefault(c["id"], {"etat": A_ENVOYER, "envois": [], "reponses": []})
-    return j
+    return proteger(j)
 
 
 # ---------- le modèle validé ----------
@@ -212,7 +288,7 @@ def cmd_envoyer(n, essai):
             # Le projet n'écrit que par mail, et seulement à une adresse d'un domaine du courtier (article 12 du RGPD) : un courtier sans adresse publiée attend la sienne.
             continue
         if e["envois"]:   # renouvellement : relire d'abord tout l'échange (14/12)
-            attente = relire_fil(*B.ouvrir(), c, e, "le renouvellement")
+            attente = relire_fil(*B.ouvrir(), c, e, "le renouvellement", essai)
             if attente:
                 bloquer(c, e, attente, "nouvelle demande", essai)
                 if not essai:
@@ -921,7 +997,7 @@ def question_en_attente(fil, e):
     return attente
 
 
-def relire_fil(M, boites, c, e, pourquoi):
+def relire_fil(M, boites, c, e, pourquoi, essai=False):
     """Relit le fil, écrit la trace (donnees/fils/AAAA-MM-JJ-<id>.json) et rend la question en attente ou None."""
     fil = rassembler_fil(M, c, e, boites)
     attente = question_en_attente(fil, e)
@@ -935,6 +1011,11 @@ def relire_fil(M, boites, c, e, pourquoi):
     log(f"{c['nom']} : fil relu avant {pourquoi} ({len(fil)} mail(s), {len(boites)} dossiers dont "
         f"{', '.join(b for b, s in boites if s) or 'aucun dossier Envoyés'}) : "
         + (f"question en attente du {attente['date'][:10]} ({', '.join(attente['motifs']) or 'modèle local'})" if attente else "aucune question en attente"))
+    if not attente and not essai and c["id"] in registre():
+        fermer_question(c["id"], "réponse vue dans le fil")
+        if e.get("etat") == QUESTION:
+            e["etat"] = ENVOYE
+        e.pop("question_en_attente", None)
     return attente
 
 
@@ -963,12 +1044,15 @@ def bloquer(c, e, attente, pourquoi, essai):
     """La question du courtier est mise de côté pour l'utilisateur : état QUESTION, rien n'est envoyé."""
     e["etat"] = QUESTION
     e["question_en_attente"] = {k: v for k, v in attente.items() if k != "extrait"}
+    if not essai:
+        ouvrir_question(c["id"], attente)
     log(f"{c['nom']} : {pourquoi} bloquée{' (essai)' if essai else ''} : le courtier a demandé le {attente['date'][:10]} "
         f"« {attente['question'][:160]} », sans réponse ; mise de côté pour toi")
 
 
-def cmd_fils():
-    """Lecture seule : relit le fil de chaque courtier contacté et liste ceux dont une question est sans réponse."""
+def cmd_fils(noter=False):
+    """Relit le fil de chaque courtier contacté et liste ceux dont une question est sans réponse. Lecture seule, sauf
+    --noter : ces questions sont mises de côté (état et registre), rien n'est envoyé."""
     j, trouves = journal(), []
     with Boite() as B:
         for c in courtiers():
@@ -976,9 +1060,13 @@ def cmd_fils():
             if not e["envois"] or e["etat"] in REUSSITES:
                 continue
             M, boites = B.ouvrir()
-            a = relire_fil(M, boites, c, e, "le relevé des questions")
+            a = relire_fil(M, boites, c, e, "le relevé des questions", essai=not noter)
+            if a and noter:
+                bloquer(c, e, a, "toute relance", False)
             if a:
                 trouves.append({"courtier": c["id"], "nom": c["nom"], "etat": e["etat"], **{k: v for k, v in a.items() if k != "extrait"}})
+    if noter:
+        sauver_journal(j)
     f = DONNEES / "fils" / f"questions-{date.today().isoformat()}.json"
     f.parent.mkdir(parents=True, exist_ok=True)
     f.write_text(json.dumps(trouves, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -1001,6 +1089,11 @@ def cmd_relancer(essai):
 def _relancer_un(c, j, ident, auj, B, essai):
     """Un courtier : relance à un mois, plainte un mois après la relance, chacune seulement après relecture du fil."""
     e = j[c["id"]]
+    if e["etat"] == QUESTION and c["id"] in registre() and c.get("adresse"):
+        relire_fil(*B.ouvrir(), c, e, "le suivi de la question", essai)   # répondue ? la question sort du registre
+        if not essai:
+            sauver_journal(j)
+        return   # le délai de relance repart au passage suivant
     if e["etat"] not in (ENVOYE, RELANCE, PIECE_ENVOYEE) or c.get("canal") != "mail" or not c.get("adresse"):
         return
     debut, relance = cycle(e)
@@ -1012,7 +1105,7 @@ def _relancer_un(c, j, ident, auj, B, essai):
         return
     # Avant tout envoi ou toute plainte : relire tout l'échange, dans tous les dossiers (14/12)
     quoi = "la relance" if du_relance else "la plainte"
-    attente = relire_fil(*B.ouvrir(), c, e, quoi)
+    attente = relire_fil(*B.ouvrir(), c, e, quoi, essai)
     if attente:
         bloquer(c, e, attente, quoi, essai)
         if not essai:
@@ -1163,17 +1256,18 @@ def cmd_etat():
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("commande", choices=["envoyer", "relever", "relancer", "point", "etat", "noter", "valider", "admettre", "fils"])
+    p.add_argument("commande", choices=["envoyer", "relever", "relancer", "point", "etat", "noter", "valider", "admettre", "fils", "repondu"])
     p.add_argument("courtier", nargs="?", help="pour noter : identifiant du courtier (voir courtiers.json)")
     p.add_argument("--date", default=date.today().isoformat(), help="pour noter : date de la demande (AAAA-MM-JJ)")
     p.add_argument("--n", type=int, default=2)
     p.add_argument("--essai", action="store_true")
+    p.add_argument("--noter", action="store_true", help="pour fils : met de côté les questions trouvées (rien n'est envoyé)")
     a = p.parse_args()
     sys.path.insert(0, str(ICI))
     {"envoyer": lambda: cmd_envoyer(a.n, a.essai), "relever": lambda: cmd_relever(a.essai),
      "relancer": lambda: cmd_relancer(a.essai), "point": lambda: cmd_point(a.essai), "etat": cmd_etat,
      "noter": lambda: cmd_noter(a.courtier, a.date, a.essai), "valider": lambda: cmd_valider(a.essai),
-     "admettre": lambda: cmd_admettre(a.essai), "fils": cmd_fils}[a.commande]()
+     "admettre": lambda: cmd_admettre(a.essai), "fils": lambda: cmd_fils(a.noter), "repondu": lambda: cmd_repondu(a.courtier, a.essai)}[a.commande]()
 
 
 if __name__ == "__main__":
