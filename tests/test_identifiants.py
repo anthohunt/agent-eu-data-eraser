@@ -92,8 +92,9 @@ class Identifiants(unittest.TestCase):
         self.assertIn("<reponse-1@courtier.test>", m["References"])
         self.assertIn("<demande-1@exemple.org>", m["References"])
         c = self.corps(m)
-        for v in ("alex@travail.exemple", "+33 6 00 00 00 00", "https://www.linkedin.com/in/alex-exemple"):
+        for v in ("alex@travail.exemple", "https://www.linkedin.com/in/alex-exemple"):
             self.assertIn(v, c)
+        self.assertNotIn("+33 6 00 00 00 00", c)       # 14/12 : le téléphone est sensible, jamais donné
         self.assertNotIn("alex.perso@exemple.net", c)   # mails_pro renseigné : le mail perso ne part pas
         self.assertNotIn("1 rue Exemple", c)            # adresse postale jamais demandée ici
 

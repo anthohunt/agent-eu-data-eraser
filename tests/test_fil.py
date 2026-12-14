@@ -24,6 +24,8 @@ ACCUSE = "Bonjour, nous avons bien reçu votre demande, elle sera traitée sous 
 
 def mail(corps, de, a, quand, mid, objet="Suite à votre demande"):
     m = EmailMessage()
+    if "courtier.test" in de:
+        m["Authentication-Results"] = "mta.exemple; dkim=pass header.i=@courtier.test; spf=pass"
     m["From"], m["To"], m["Subject"], m["Message-ID"] = de, a, objet, mid
     m["Date"] = email.utils.format_datetime(datetime.combine(quand, datetime.min.time()).replace(hour=10).astimezone())
     m.set_content(corps)
@@ -81,7 +83,8 @@ class Socle(unittest.TestCase):
         """Lance la commande en essai avec la boîte simulée ; modele = ce que dirait le modèle local (None : injoignable)."""
         boite = FausseBoite(dossiers)
         with mock.patch.object(self.A.imaplib, "IMAP4_SSL", lambda *_: boite), \
-                mock.patch.object(self.A, "comprendre", lambda t: modele):
+                mock.patch.object(self.A, "comprendre", lambda t: modele), \
+                mock.patch.object(self.A, "rediger", getattr(self, "redacteur", lambda *a: None)):
             commande()
         apercus = sorted((self.d / "apercus").glob("*.eml")) if (self.d / "apercus").exists() else []
         trace = sorted((self.d / "fils").glob("*-courtier-test.json")) if (self.d / "fils").exists() else []
@@ -229,6 +232,91 @@ class Protection(Socle):
         self.assertEqual(json.loads((self.d / "journal.json").read_text())["courtier-test"]["etat"], "effacement confirmé")
         self.assertEqual(json.loads((self.d / "questions-en-attente.json").read_text()), {})
 
+
+
+class Reponse(Socle):
+    """L'agent répond seul aux questions des courtiers (14/12) : SIREN donné, données sensibles refusées poliment,
+    rédaction par le modèle local seul (simulé ici), contrôle fixe du brouillon, rien qui ne soit connu de la fiche."""
+    SIREN = "123456789"
+
+    def setUp(self):
+        super().setUp()
+        (self.d / "fiche-reponses.json").write_text(json.dumps({"siren": [self.SIREN], "denomination": "Alex Exemple EI"}))
+        self.vus = []
+
+    def modele_ecrit(self, texte):
+        def r(ident, depuis, t, donner, refuser):
+            self.vus.append((donner, refuser))
+            return texte
+        self.redacteur = r
+
+    def test_siren_donne_dans_le_fil_et_question_fermee(self):
+        self.modele_ecrit(f"Madame, Monsieur,\n\nLe SIREN de mon entreprise individuelle est {self.SIREN}. Merci de "
+                          "confirmer l'effacement sous un mois.\n\nAlex Exemple")
+        dossiers = {"Inbox": [self.recu(QUESTION_SIREN)], "Sent": [self.demande]}
+        apercus, trace, _ = self.passer(lambda: self.A.cmd_relancer(essai=True), dossiers)
+        self.assertEqual(len(apercus), 1, "une seule réponse, pas de relance en plus")
+        m = email.message_from_bytes(apercus[0].read_bytes())
+        self.assertEqual(m["To"], "dpo@courtier.test")
+        self.assertEqual(m["In-Reply-To"], "<reponse-1@courtier.test>")
+        self.assertIn(self.SIREN, m.get_payload(decode=True).decode())
+        donner, refuser = self.vus[0]
+        self.assertEqual(list(donner.values()), [[self.SIREN]])
+        self.assertEqual(refuser, [])
+
+    def test_donnees_sensibles_refusees_poliment(self):
+        self.modele_ecrit("Bonjour,\n\nJe ne communique ni ma date de naissance ni mon téléphone : ma demande suffit à "
+                          "m'identifier (RGPD art. 5.1.c, 12.6). Merci d'effacer mes données.\n\nAlex Exemple")
+        q = "Bonjour, merci de nous indiquer votre date de naissance et votre numéro de téléphone pour retrouver votre dossier."
+        dossiers = {"Inbox": [self.recu(q)], "Sent": [self.demande]}
+        with mock.patch.object(self.A, "envoyer_mail", return_value="<rep@exemple.org>") as env:
+            self.passer(lambda: self.A.cmd_relancer(essai=False), dossiers)
+        self.assertEqual(env.call_count, 1)
+        _, refuser = self.vus[0]
+        self.assertEqual(sorted(refuser), ["date de naissance", "téléphone"])
+        e = json.loads((self.d / "journal.json").read_text())["courtier-test"]
+        self.assertEqual(e["refus_sensible"]["refuses"], ["date de naissance", "téléphone"], "signalé au point du lundi")
+        self.assertEqual(e["envois"][-1]["type"], "reponse")
+        self.assertEqual(self.A.registre(), {})
+
+    def test_brouillon_avec_telephone_bloque(self):
+        self.modele_ecrit("Bonjour, mon numéro est +33 6 00 00 00 00. Alex Exemple")
+        q = "Bonjour, merci de nous indiquer votre numéro de téléphone."
+        dossiers = {"Inbox": [self.recu(q)], "Sent": [self.demande]}
+        apercus, trace, vu = self.journal_en_memoire(lambda: self.A.cmd_relancer(essai=True), dossiers)
+        self.assertEqual(apercus, [], "le contrôle fixe arrête un brouillon qui donne une donnée sensible")
+        self.assertEqual(vu["etat"], self.A.QUESTION)
+
+    def test_question_inconnue_reste_pour_l_utilisateur(self):
+        self.modele_ecrit("ne doit pas servir")
+        dossiers = {"Inbox": [self.recu(QUESTION_FLOUE)], "Sent": [self.demande]}
+        apercus, trace, vu = self.journal_en_memoire(lambda: self.A.cmd_relancer(essai=True), dossiers,
+                                                     {"demande": True, "quoi": ["autre"], "question": "Quelle fiche ?"})
+        self.assertEqual(apercus, [])
+        self.assertEqual(self.vus, [], "rien de connu : le modèle n'est même pas appelé")
+        self.assertEqual(vu["etat"], self.A.QUESTION)
+
+    def test_modele_local_absent_rien_ne_part(self):
+        self.redacteur = lambda *a: None
+        dossiers = {"Inbox": [self.recu(QUESTION_SIREN)], "Sent": [self.demande]}
+        apercus, trace, vu = self.journal_en_memoire(lambda: self.A.cmd_relancer(essai=True), dossiers)
+        self.assertEqual(apercus, [], "pas de rédaction de secours : on attend le modèle local")
+        self.assertEqual(vu["etat"], self.A.QUESTION)
+
+    def test_mail_non_authentifie_rien_ne_part(self):
+        self.modele_ecrit(f"SIREN {self.SIREN}. Alex Exemple")
+        faux = mail(QUESTION_SIREN, "Courtier <contact@courtier.test>", "alex@exemple.org", J40 + timedelta(days=2), "<f@x>")
+        faux = faux.replace(b"dkim=pass", b"dkim=fail")
+        apercus, _, vu = self.journal_en_memoire(lambda: self.A.cmd_relancer(essai=True), {"Inbox": [faux], "Sent": [self.demande]})
+        self.assertEqual(apercus, [])
+
+    def test_une_seule_reponse_par_question(self):
+        self.modele_ecrit(f"SIREN : {self.SIREN}.\n\nAlex Exemple")
+        dossiers = {"Inbox": [self.recu(QUESTION_SIREN)], "Sent": [self.demande]}
+        with mock.patch.object(self.A, "envoyer_mail", return_value="<rep@exemple.org>") as env:
+            self.passer(lambda: self.A.cmd_relancer(essai=False), dossiers)
+            self.passer(lambda: self.A.cmd_relancer(essai=False), dossiers)   # Envoyés simulés sans la réponse
+        self.assertEqual(env.call_count, 1)
 
 if __name__ == "__main__":
     unittest.main()
