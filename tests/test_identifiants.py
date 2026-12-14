@@ -43,9 +43,11 @@ class FausseBoite:
         self.brut, self.boite = brut, None
     def login(self, *a): pass
     def logout(self): pass
+    def list(self):
+        return "OK", [b'(\\HasNoChildren) "/" "INBOX"']
     def select(self, b, readonly=True):
-        self.boite = b
-        return ("OK" if b == "INBOX" else "NO", [b""])
+        self.boite = b.strip('"')
+        return ("OK" if self.boite == "INBOX" else "NO", [b""])
     def search(self, _, critere):
         return "OK", [b"1" if (self.boite == "INBOX" and "courtier.test" in critere) else b""]
     def fetch(self, i, _):

@@ -247,7 +247,7 @@ ETATS_EN = {"à envoyer": "to send", "envoyé": "sent", "relancé": "followed up
             "aucune donnée détenue": "no data held", "vérification à faire": "verification needed",
             "pièce demandée": "ID requested", "pièce d'identité envoyée": "ID sent", "renvoie vers son formulaire": "points to its form",
             "accusé de réception": "acknowledged", "refus": "refused", "réponse à lire": "reply to read",
-            "réclamation CNIL prête": "complaint ready"}
+            "réclamation CNIL prête": "complaint ready", "question du courtier en attente": "broker's question awaiting your answer"}
 
 
 def etat(ident, e):
