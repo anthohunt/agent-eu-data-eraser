@@ -11,9 +11,7 @@ ICI=$(cd "$(dirname "$0")/.." && pwd)
 [ "$1" = "--essai" ] && { echo "bac à sable prêt ; outil : ${RECHERCHE_CMD:-claude ($(command -v claude || echo absent))}"; exit 0; }
 T=$(mktemp -d) || exit 1
 trap 'rm -rf "$T"' EXIT
-mkdir -p "$T/effacement" "$T/docs" && cp "$ICI/README.md" "$ICI/CONTRIBUTING.md" "$T/" \
-  && cp "$ICI/effacement/courtiers.json" "$T/effacement/" \
-  && cp "$ICI/recherche/consigne.md" "$T/consigne.md" || exit 1
+mkdir -p "$T/docs" && cp "$ICI/recherche/consigne.md" "$T/consigne.md" || exit 1
 # passe ciblée (facultatif) : FOCUS="Allemagne" sh recherche/lancer.sh
 [ -n "$FOCUS" ] && printf '\nCette passe : concentre-toi sur les courtiers actifs en %s (sources de son autorité de protection des données, annuaires, politiques en langue locale).\n' "$FOCUS" >> "$T/consigne.md"
 # les propositions sont propres à l'utilisateur : elles vivent dans donnees/, hors dépôt. L'agent les LIT (deja-proposes)
@@ -21,9 +19,22 @@ mkdir -p "$T/effacement" "$T/docs" && cp "$ICI/README.md" "$ICI/CONTRIBUTING.md"
 # a fini sans rien écrire et la liste d'avant ressortait telle quelle comme « rendu »)
 P="$ICI/donnees/courtiers-proposes.json"
 [ -f "$P" ] || printf '{"a_valider": [], "corrections": []}\n' > "$P"
-cp "$P" "$T/docs/deja-proposes.json"
-# l'agent connaît aussi les courtiers déjà validés par l'utilisateur, pour ne pas les reproposer
-[ -f "$ICI/donnees/courtiers-ajoutes.json" ] && cp "$ICI/donnees/courtiers-ajoutes.json" "$T/effacement/courtiers-ajoutes.json"
+# 15/12 : Qwen lisait en entier la liste, les ajouts et les propositions (12 000 caractères) puis 5 pages web : contexte
+# dépassé. Il reçoit seulement ce qui lui sert : les courtiers connus (id et domaines, une ligne chacun) et les 5 à revérifier,
+# choisis ici (date de vu_le ou de la dernière revérification, la plus ancienne d'abord : donnees/reverifies.json).
+python3 - "$ICI" "$T/docs" <<'PY' || exit 1
+import json, os, sys
+ici, docs = sys.argv[1], sys.argv[2]
+lire = lambda f, d: json.load(open(f, encoding="utf-8")) if os.path.exists(f) else d
+liste = lire(ici + "/effacement/courtiers.json", []) + lire(ici + "/donnees/courtiers-ajoutes.json", [])
+props = lire(ici + "/donnees/courtiers-proposes.json", {}).get("a_valider", [])
+with open(docs + "/connus.txt", "w", encoding="utf-8") as h:
+    for x in liste + props: h.write("%s %s\n" % (x.get("id"), " ".join(x.get("domaines") or [])))
+rev = lire(ici + "/donnees/reverifies.json", {})
+liste.sort(key=lambda x: max(x.get("vu_le") or "", rev.get(x.get("id"), "")))
+json.dump([{k: x.get(k) for k in ("id", "nom", "adresse", "source")} for x in liste[:5]],
+          open(docs + "/a-verifier.json", "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+PY
 # L'outil d'IA est réglable : RECHERCHE_CMD = une commande qui lit la consigne sur son entrée, travaille dans le dossier
 # courant et modifie docs/courtiers-proposes.json. Par défaut, Claude Code avec des outils limités (pas de shell).
 # Avec un autre outil, lui donner les mêmes limites : recherche web, lecture du dossier, écriture de ce seul fichier.
@@ -64,6 +75,11 @@ for x in d.get("corrections", []):
     else:
         print(f"correction écartée : {x.get('id')}")
 verifies = [x for x in d.get("verifies", []) if str(x.get("source", "")).startswith("https://")]
+# date de revérification gardée : la passe suivante prend les 5 suivants au lieu des mêmes 5 (tous vu_le 2026-11-09)
+f_rev = os.path.join(os.path.dirname(sys.argv[2]), "reverifies.json")
+rev = json.load(open(f_rev, encoding="utf-8")) if os.path.exists(f_rev) else {}
+rev.update({str(x.get("id")): __import__("datetime").date.today().isoformat() for x in verifies})
+json.dump(rev, open(f_rev, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
 # ajout aux propositions existantes : leurs marques (a_ecarter, doute_leve) sont gardées telles quelles
 deja = {x.get("id") for x in avant.get("corrections", [])}
 avant["a_valider"] = avant.get("a_valider", []) + garde["a_valider"]
